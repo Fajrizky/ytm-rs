@@ -999,7 +999,8 @@ fn mood_grid(ui: &mut Ui, g: &crate::ytm::MoodGroup, acts: &mut Vec<Action>) {
     arrive::item(ui, arr, 0, 10.0, |ui| shelf_header(ui, browse_label(&g.title), None, None, None));
     let gap = 14.0;
     let w = ui.available_width();
-    let cols = ((w + gap) / (190.0 + gap)).floor().max(1.0);
+    let least = if cfg!(target_os = "android") && w < 480.0 { 140.0 } else { 190.0 };
+    let cols = ((w + gap) / (least + gap)).floor().max(1.0);
     // A little under the exact share, so rounding never pushes the last one to a new line.
     let bw = ((w - gap * (cols - 1.0)) / cols - 0.5).max(60.0);
     ui.horizontal_wrapped(|ui| {
@@ -1616,12 +1617,15 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         super::shell::smooth_hgradient(ui.painter(), band.with_max_x(band.left() + edge), page, clear);
         super::shell::smooth_hgradient(ui.painter(), band.with_min_x(band.right() - edge), clear, page);
     }
-    ui.add_space(18.0);
     // Your own playlist's cover opens Edit playlist, where its picture changes too.
     let editable = app.logged_in && !is_album && c.owned && !matches!(id, "LM" | "SE");
     let preview = is_album && !c.thumbs.is_empty();
-    ui.horizontal_top(|ui| {
-        let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(232.0), if editable || preview { Sense::click() } else { Sense::hover() });
+    // On a phone-width window the cover and the title can't share a row: stack them,
+    // the cover centred above the title and its action buttons, which then wrap the page.
+    let narrow = cfg!(target_os = "android") && ui.available_width() < 620.0;
+    let art = if narrow { 148.0 } else { 232.0 };
+    let draw_cover = |ui: &mut Ui, acts: &mut Vec<Action>| {
+        let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(art), if editable || preview { Sense::click() } else { Sense::hover() });
         let img = if look.app.header_art_hover != 1.0 { Rect::from_center_size(img.center(), img.size() * (1.0 + (look.app.header_art_hover - 1.0) * theme::anim_bool(ui.ctx(), "header-art-h", img_resp.hovered(), 0.2))) } else { img };
         match look.app.header_art_shadow {
             Some([sy, sb, sa]) => widgets::soft_shadow(ui, img.translate(vec2(0.0, sy)), 10.0, sb, sa),
@@ -1654,10 +1658,25 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 acts.push(Action::PreviewAlbumCover(c.thumbs.clone()));
             }
         }
-        ui.add_space(26.0);
+    };
+    let layout = if narrow {
+        egui::Layout::top_down(egui::Align::Min)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Min)
+    };
+    ui.with_layout(layout, |ui| {
+        if narrow {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - art) / 2.0).max(0.0));
+                draw_cover(ui, acts);
+            });
+        } else {
+            draw_cover(ui, acts);
+        }
+        ui.add_space(if narrow { 14.0 } else { 26.0 });
         ui.vertical(|ui| {
             let full = ui.available_width();
-            ui.add_space(24.0);
+            ui.add_space(if narrow { 2.0 } else { 24.0 });
             ui.vertical(|ui| {
                 ui.set_max_width(full.min(760.0));
                 let kind = if is_album { tr!("ui-album") } else if c.is_show() { tr!("ui-podcast") } else { tr!("transfer-playlist") };
@@ -1673,7 +1692,8 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         ui.label(RichText::new(kind.to_uppercase()).font(theme::semibold(12.0)).color(theme::text_dim()));
                     }
                 }
-                ui.label(RichText::new(&c.title).font(theme::weighted(look.app.header_title_weight, look.app.header_title_px)).color(theme::text()));
+                let title_px = if narrow { look.app.header_title_px.min(24.0) } else { look.app.header_title_px };
+                ui.label(RichText::new(&c.title).font(theme::weighted(look.app.header_title_weight, title_px)).color(theme::text()));
                 ui.add_space(2.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                 widgets::linked_text(ui, r.min, &c.byline(), &c.artists, theme::regular(15.0), theme::text_dim(), r.width(), acts);
@@ -1706,7 +1726,8 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             let (selection, find) = (&mut app.selection, &mut app.find);
             ui.horizontal(|ui| {
                 let width = if beside { full - tools_w - 16.0 } else { full };
-                ui.allocate_ui_with_layout(vec2(width, 38.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                let row_h = if cfg!(target_os = "android") { 44.0 } else { 38.0 };
+                ui.allocate_ui_with_layout(vec2(width, row_h), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                     let target = if is_album { Target::Album(id.to_owned()) } else { Target::Playlist(id.to_owned()) };
                     play_pill(ui, acts, &target, || (!tracks.is_empty()).then(|| play_all(find, page, tracks)));
@@ -1933,9 +1954,11 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let queue = || songs().cloned().collect::<Vec<_>>();
     // An artist of your uploads: all your songs by them, as on the website.
     let uploaded = crate::ytm::uploaded(id);
-    // Hero banner fading into the page.
+    // Hero banner fading into the page. On a phone a shorter banner keeps the name
+    // and the action buttons on the first screen.
     let w = ui.available_width();
-    let hero_h = (w * 0.34).clamp(240.0, 380.0);
+    let narrow = cfg!(target_os = "android") && w < 560.0;
+    let hero_h = if narrow { (w * 0.45).clamp(140.0, 180.0) } else { (w * 0.34).clamp(240.0, 380.0) };
     let (hero, _) = ui.allocate_exact_size(vec2(w, hero_h), Sense::hover());
     if let Some(t) = a.banner.iter().max_by_key(|t| t.width) {
         let img_ratio = if t.height > 0 { t.width as f32 / t.height as f32 } else { 16.0 / 9.0 };
@@ -1952,7 +1975,7 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let [from, to] = crate::preset::active().app.header_gradient.unwrap_or([0.0, 0.85]).map(|a| a.clamp(0.0, 1.0));
     let wash = egui::Rangef::new(hero.center().y - 40.0, hero.bottom());
     super::shell::picture_wash(ui.painter(), hero, egui::CornerRadius::same(theme::corner(14.0) as u8), theme::corner(14.0), wash, from, to);
-    let base = hero.left_bottom() + vec2(28.0, -30.0);
+    let base = hero.left_bottom() + vec2(if narrow { 16.0 } else { 28.0 }, -30.0);
     // Behind the name and the subscriber count, at least as dark as the default darkening has
     // it, so they read on a pale picture whatever the theme's darkening leaves there. What
     // that takes on top of the theme's, wherever it's needed at all, only grows further down,
@@ -1963,7 +1986,12 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     if scrim > 0.002 {
         super::shell::picture_wash(ui.painter(), hero, egui::CornerRadius::same(theme::corner(14.0) as u8), theme::corner(14.0), egui::Rangef::new(base.y - 210.0, base.y - 110.0), 0.0, scrim);
     }
-    ui.painter().text(base - vec2(0.0, 44.0), Align2::LEFT_BOTTOM, &a.name, theme::bold(58.0), Color32::WHITE);
+    let name_px = if narrow { 31.0 } else { 58.0 };
+    let (name_dy, num_dy) = if narrow { (34.0, 12.0) } else { (44.0, 18.0) };
+    // The banner's text keeps inside the hero: a long name or a long subscriber line
+    // elides at its right edge instead of running off the screen.
+    let text_w = (hero.right() - base.x - 12.0).max(40.0);
+    widgets::text_at_elided(ui, pos2(base.x, base.y - name_dy - name_px * 1.2), &a.name, theme::bold(name_px), Color32::WHITE, text_w);
     let numbers: Vec<String> = [
         a.subscribers.map(|s| crate::tr!("status-subscribers", count = s, shown = crate::i18n::count(s))),
         a.monthly_audience.map(|m| crate::tr!("status-monthly-audience", count = m, shown = crate::i18n::count(m))),
@@ -1972,11 +2000,14 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     .flatten()
     .collect();
     if !numbers.is_empty() {
-        ui.painter().text(base - vec2(0.0, 18.0), Align2::LEFT_BOTTOM, numbers.join(" • "), theme::regular(14.0), theme::text_dim());
+        let num_h = if narrow { 15.0 } else { 17.0 };
+        widgets::text_at_elided(ui, pos2(base.x, base.y - num_dy - num_h), &numbers.join(" • "), theme::regular(14.0), theme::text_dim(), text_w);
     }
     ui.add_space(18.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+    let action_w = ui.available_width();
+    let action_h = if cfg!(target_os = "android") { 44.0 } else { 38.0 };
+    ui.allocate_ui_with_layout(vec2(action_w, action_h), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
         let first = songs().next();
         play_pill(ui, acts, &Target::Artist(id.to_owned()), || {
             first.map(|_| Action::Play(queue(), 0))
@@ -3787,7 +3818,7 @@ fn settings_storage(app: &mut App, ui: &mut Ui) {
             }
             if pill(ui, tr!("settings-export-history"), None, false).clicked() {
                 let path = super::picking(|| {
-                    rfd::FileDialog::new().set_title(tr!("settings-export-history")).add_filter("JSON Lines", &["jsonl"]).set_file_name("listening history.jsonl").save_file()
+                    crate::file_dialog::FileDialog::new().set_title(tr!("settings-export-history")).add_filter("JSON Lines", &["jsonl"]).set_file_name("listening history.jsonl").save_file()
                 });
                 if let Some(path) = path {
                     app.listening.export(path);

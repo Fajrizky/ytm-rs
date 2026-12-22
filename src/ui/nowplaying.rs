@@ -1522,7 +1522,18 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let [title_px, artist_px] = np.fullscreen_text_px.filter(|_| app.fullscreen).unwrap_or([np.title_px, np.artist_px]);
     let title_card = np.fullscreen_title_card.filter(|_| app.fullscreen).or(np.title_card);
     let pad = title_card.map_or(0.0, |c| c.pad);
-    let w = side.min(col.width()).min(np.title_max_px.unwrap_or(f32::INFINITY)) - pad * 2.0;
+    // Stacked (portrait/phone): the title spans the column, not just the cover's width.
+    // Left/right aligned, it must stay inside the column from where it starts.
+    let text_w = if stacked.is_some() {
+        match np.title_align {
+            crate::preset::Align::Left => col.right() - art.left(),
+            crate::preset::Align::Right => art.right() - col.left(),
+            crate::preset::Align::Center => col.width(),
+        }
+    } else {
+        side.min(col.width())
+    };
+    let w = text_w.min(np.title_max_px.unwrap_or(f32::INFINITY)) - pad * 2.0;
     let joined = title_card.is_some_and(|c| c.attached);
     let title_y = art.bottom().min(col.bottom() - title_px - artist_px - 24.0) + if joined { pad.max(12.0) } else { 22.0 };
     let line = track.artist_line();

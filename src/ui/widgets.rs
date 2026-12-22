@@ -634,7 +634,8 @@ pub fn icon_button(ui: &mut Ui, glyph: char, size: f32, name: &str, active: bool
 
 /// `icon_button` that grows and turns on hover: `[scale, degrees]`.
 pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, active: bool, hover: Option<[f32; 2]>) -> Response {
-    let d = size + 16.0;
+    // Android phones: every icon button keeps at least a 44 pt touch target.
+    let d = if cfg!(target_os = "android") { (size + 16.0).max(44.0) } else { size + 16.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -697,7 +698,9 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     let text = galley(ui, label, theme::semibold(14.0), Color32::PLACEHOLDER, f32::INFINITY);
     let icon_w = if glyph.is_some() { 24.0 } else { 0.0 };
     let width = if labelled { pill_width(ui, label, glyph) } else { 38.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
+    let h = if cfg!(target_os = "android") { 44.0 } else { 38.0 };
+    let rad = h / 2.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, h), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let gesture = unlike.map(|target| super::ratings::like_gesture(ui, &resp, target, true, None));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -712,17 +715,17 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     };
     let r = rect.shrink(if resp.is_pointer_button_down_on() { (1.0 - c.press_scale) * 10.0 } else { 0.0 });
     if let Some([y, blur, a]) = c.shadow {
-        soft_shadow(ui, r.translate(vec2(0.0, y)), 19.0, blur, a);
+        soft_shadow(ui, r.translate(vec2(0.0, y)), rad, blur, a);
     }
-    ui.painter().rect_filled(r, 19.0, fill);
+    ui.painter().rect_filled(r, rad, fill);
     if c.press_fill > 0.0 && !primary && resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(r, 19.0, theme::glass(c.press_fill));
+        ui.painter().rect_filled(r, rad, theme::glass(c.press_fill));
     }
     let edge = c.ghost_outline + c.hover_border * h;
     if edge > 0.0 && !primary {
-        ui.painter().rect_stroke(r, 19.0, egui::Stroke::new(1.0, theme::glass(edge)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r, rad, egui::Stroke::new(1.0, theme::glass(edge)), egui::StrokeKind::Inside);
     }
-    focus_ring(ui, &resp, r, 19.0);
+    focus_ring(ui, &resp, r, rad);
     let mut x = r.left() + 18.0;
     if let Some(gesture) = &gesture {
         let center = if labelled { pos2(x + 8.0, r.center().y) } else { r.center() };
@@ -744,11 +747,12 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
 
 /// A round button the height of a [`pill`], for a menu of what doesn't need a button of its own.
 pub fn more_pill(ui: &mut Ui, name: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+    let d = if cfg!(target_os = "android") { 44.0 } else { 38.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.15);
-    ui.painter().circle_filled(rect.center(), 19.0, theme::glass(0.10 + 0.08 * h));
+    ui.painter().circle_filled(rect.center(), d / 2.0, theme::glass(0.10 + 0.08 * h));
     icon_at(ui, rect.center(), icon::ELLIPSIS_VERTICAL, 18.0, theme::text());
     resp
 }
@@ -763,7 +767,8 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
     let chips = &crate::preset::active().app.chip_look;
     let weight = if selected { chips.selected_weight.unwrap_or(chips.weight) } else { chips.weight };
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::weighted(weight, 13.5), Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), chips.height), Sense::click());
+    let chip_h = if cfg!(target_os = "android") { chips.height.max(44.0) } else { chips.height };
+    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), chip_h), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
@@ -818,7 +823,8 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
 pub fn default_chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let look = crate::preset::get(crate::preset::DEFAULT_ID);
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
+    let h = if cfg!(target_os = "android") { 44.0 } else { 34.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, h), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
@@ -1487,7 +1493,8 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
 }
 
 pub fn more_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> Response {
-    let response = named(ui.interact(rect, id, Sense::click()), label)
+    let hit = if cfg!(target_os = "android") { rect.expand(4.0) } else { rect };
+    let response = named(ui.interact(hit, id, Sense::click()), label)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
         ui.painter().rect_filled(rect, theme::corner(7.0), theme::glass(0.16));
@@ -2798,6 +2805,59 @@ pub fn shelf_header_buttons(ui: &mut Ui, title: &str, strap: Option<&str>, strap
     let mut res = (false, false);
     let mut clicked = None;
     let look = &crate::preset::active().app;
+    // Phone width: the title takes the first row (with the section menu); its button
+    // ("Play all"…) goes under it. Arrows are left out: touch swipes the shelf itself.
+    let narrow = cfg!(target_os = "android") && ui.available_width() < 520.0;
+    if narrow {
+        ui.add_space(20.0);
+        let heading = egui::RichText::new(title).font(theme::weighted(look.heading_weight, look.heading_px)).extra_letter_spacing(look.heading_tracking_em * look.heading_px).color(theme::text());
+        ui.horizontal(|ui| {
+            if let Some(url) = strap_thumb {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 20.0, theme::glass(0.1));
+                paint_remote(ui, url, r, 20.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                ui.add_space(4.0);
+            }
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - if hide.is_some() { 48.0 } else { 0.0 }).max(80.0));
+                if let Some(s) = strap {
+                    ui.label(egui::RichText::new(s.to_uppercase()).font(theme::semibold(12.0)).color(theme::with_alpha(theme::text_dim(), look.strap_alpha)));
+                }
+                ui.label(heading);
+            });
+            if let Some(hide) = hide {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.push_id(("shelf-menu", title), |ui| {
+                        let more = icon_button(ui, icon::ELLIPSIS_VERTICAL, 18.0, &crate::tr!("home-section-options", title = title), false);
+                        menu_popup(&more).show(|ui| {
+                            menu_body(ui, 200.0);
+                            if menu_action(ui, Some(icon::X), crate::tr!("home-hide-section")) {
+                                *hide = true;
+                                ui.close();
+                            }
+                        });
+                    });
+                });
+            }
+        });
+        if !buttons.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (i, b) in buttons.iter().enumerate() {
+                    let mut resp = ui.add_enabled_ui(b.enabled, |ui| pill_button(ui, b.label, b.glyph, false, true, None).0).inner;
+                    if let Some(hint) = b.hint {
+                        resp = resp.on_hover_text(hint);
+                    }
+                    if resp.clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        }
+        ui.add_space(12.0);
+        return (res, clicked);
+    }
     ui.add_space(26.0);
     ui.horizontal(|ui| {
         if let Some(url) = strap_thumb {

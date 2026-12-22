@@ -55,6 +55,9 @@ pub fn init(data_dir: &Path) -> Renderer {
 }
 
 fn pick(retry: Option<Renderer>, data_dir: &Path) -> Renderer {
+    if cfg!(target_os = "android") {
+        return Renderer::OpenGl;
+    }
     retry.unwrap_or_else(|| load(data_dir))
 }
 

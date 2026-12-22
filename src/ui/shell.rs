@@ -642,6 +642,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     const ICON_X: f32 = 24.0;
     let t = sidebar_collapse(app, ui.ctx());
     let collapsed = is_rail(app);
+    let actions_before = app.actions.len();
     let rail_w = rail_w(app);
     let item = app.look().app.nav_item.clone();
     let idle = app.look().app.controls.idle_alpha.clamp(0.5, 1.0);
@@ -1017,6 +1018,11 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     if let Some(page) = go_to {
         app.actions.push(Action::Go(page));
     }
+    // On Android the expanded sidebar is a drawer over the page: anything picked in it
+    // closes it (pushed actions are only from clicks here).
+    if cfg!(target_os = "android") && !collapsed && app.actions.len() > actions_before {
+        app.sidebar_collapsed = !app.look().app.nav_item.rail;
+    }
 }
 
 /// The sidebar's edge, held.
@@ -1123,11 +1129,81 @@ pub fn sidebar_resize_handle(app: &mut App, ctx: &egui::Context, drawn: Rect) {
 
 // ------------------------------------------------------------------ top bar
 
+/// Whether this device uses the phone navigation: no persistent sidebar rail, a
+/// bottom tab bar for the primary destinations, and the sidebar as a drawer.
+pub fn phone_nav(ctx: &egui::Context) -> bool {
+    cfg!(target_os = "android") && ctx.content_rect().width() < 560.0
+}
+
+/// The menu button in the top bar (phone layout): opens the sidebar drawer.
+fn menu_button(ui: &mut Ui) -> egui::Response {
+    let label = crate::tr!("nav-expand-sidebar");
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+    let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    if h > 0.0 {
+        ui.painter().circle_filled(rect.center(), 18.0, theme::glass(0.10 * h));
+    }
+    let color = theme::lerp_color(theme::text_dim(), theme::text(), h);
+    for dy in [-5.5, 0.0, 5.5] {
+        let y = rect.center().y + dy;
+        ui.painter().line_segment([pos2(rect.center().x - 8.0, y), pos2(rect.center().x + 8.0, y)], egui::Stroke::new(1.8, color));
+    }
+    widgets::focus_ring(ui, &resp, rect, 22.0);
+    resp
+}
+
+/// Phone bottom navigation: the four primary destinations, always one thumb tap away.
+/// Secondary entries (playlists, sign in, settings) live in the sidebar drawer.
+pub fn bottom_nav(app: &mut App, ui: &mut Ui) {
+    let full = ui.max_rect();
+    let accent = app.accent_color();
+    // An opaque dark surface slightly deeper than the player bar, with a hairline on top.
+    ui.painter().rect_filled(full, 0.0, theme::over(theme::shade(0.24), theme::bg()));
+    ui.painter().hline(full.x_range(), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.10)));
+    let pages: [(char, &'static str, Page, bool); 4] = [
+        (icon::HOUSE, crate::tr!("settings-home"), Page::Home, app.page == Page::Home),
+        (icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(app.page, Page::Explore | Page::NewReleases | Page::Mood(_))),
+        (icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(app.page, Page::Library(_))),
+        (icon::USERS, crate::tr!("nav-listen-together"), Page::Jam, app.page == Page::Jam),
+    ];
+    let tab_w = full.width() / pages.len() as f32;
+    let mut go_to = None;
+    for (i, (glyph, label, page, selected)) in pages.into_iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(full.left() + tab_w * i as f32, full.top()), vec2(tab_w, full.height()));
+        let resp = ui.interact(rect, ui.scope_id().with(("mobile-tab", i)), Sense::click());
+        let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = selected && (page == Page::Settings || !app.settings_open);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+        let color = if on { accent } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+        if on {
+            // A shape cue, not only colour: the short accent bar over the active tab.
+            ui.painter().rect_filled(Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0), vec2(22.0, 3.0)), 1.5, accent);
+        } else if h > 0.0 {
+            ui.painter().rect_filled(rect.shrink2(vec2(10.0, 6.0)), 14.0, theme::glass(0.05 * h));
+        }
+        widgets::icon_at(ui, pos2(rect.center().x, rect.top() + rect.height() * 0.38), glyph, 20.0, color);
+        let font = if on { theme::semibold(10.5) } else { theme::regular(10.5) };
+        let g = widgets::galley(ui, label, font, color, rect.width() - 8.0);
+        ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + rect.height() * 0.62), g, color);
+        if resp.clicked() {
+            go_to = Some(page);
+        }
+    }
+    if let Some(page) = go_to {
+        app.actions.push(Action::Go(page));
+        // Picking a tab while the drawer is open closes it.
+        if !is_rail(app) {
+            app.sidebar_collapsed = !app.look().app.nav_item.rail;
+        }
+    }
+}
+
 /// Round button with a clockwise arrow, drawn like the icon font's (Lucide's rotate-cw),
 /// which the bundled subset doesn't have.
 fn refresh_button(ui: &mut Ui) -> egui::Response {
     const SIZE: f32 = 18.0;
-    let d = SIZE + 18.0;
+    let d = if cfg!(target_os = "android") { 44.0 } else { SIZE + 18.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, crate::tr!("nav-refresh")).on_hover_text(crate::tr!("nav-refresh-shortcut")).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -1267,7 +1343,13 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         if gap > 0.0 {
             ui.add_space(gap);
         }
-        let show_logo = logo_in_bar(tb, is_rail(app), ui.available_width());
+        // On a phone-width window the brand, nav buttons and the search box can't all
+        // fit: give the search box the room first.
+        let tight_bar = phone_nav(ui.ctx());
+        // On a phone the search box takes the whole row while searching: the back and
+        // refresh buttons step aside until the query is cleared and unfocused.
+        let search_active = tight_bar && (app.search_focused || !app.search_text.trim().is_empty());
+        let show_logo = !tight_bar && logo_in_bar(tb, is_rail(app), ui.available_width());
         let brand = |app: &mut App, ui: &mut Ui| {
             ui.add_space(6.0);
             let accent = app.accent_color();
@@ -1283,25 +1365,30 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
         #[cfg(target_os = "macos")]
         ui.add_space((36.0 + ui.spacing().item_spacing.x) * sidebar_collapse(app, ui.ctx()));
-        let back = icon_button(ui, icon::CHEVRON_LEFT, 20.0, crate::tr!("nav-back"), false);
-        if back.clicked() {
+        // Phone layout: the menu button opens the sidebar drawer; the rail itself is gone.
+        let menu = if tight_bar && !search_active { Some(menu_button(ui)) } else { None };
+        if menu.as_ref().is_some_and(|m| m.clicked()) {
+            app.sidebar_collapsed = !app.sidebar_collapsed;
+        }
+        let back = if search_active { None } else { Some(icon_button(ui, icon::CHEVRON_LEFT, 20.0, crate::tr!("nav-back"), false)) };
+        if back.as_ref().is_some_and(|b| b.clicked()) {
             app.nav_back(ui.ctx());
         }
-        if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
+        if !tight_bar && !search_active && icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
             app.nav_forward();
         }
-        if refresh_button(ui).clicked() {
+        if !search_active && refresh_button(ui).clicked() {
             app.refresh();
         }
-        if show_logo && cfg!(target_os = "macos") {
+        if !search_active && show_logo && cfg!(target_os = "macos") {
             brand(app, ui);
         }
-        ui.add_space(12.0);
+        ui.add_space(if search_active { 6.0 } else if tight_bar { 4.0 } else { 12.0 });
 
         // Room for the account button, and the window buttons when they're over this row;
         // in a narrow window the box gives way rather than run under them.
         let reserve = if in_notch { 0.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0);
-        let narrowest = if super::titlebar::custom() { 120.0 } else { 240.0 };
+        let narrowest = if tight_bar || super::titlebar::custom() { 120.0 } else { 240.0 };
         let sl = &app.look().app.search_look;
         let (lead, width) = search_box_layout(
             ui.max_rect().x_range(),
@@ -1315,7 +1402,9 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             ui.add_space(lead);
         }
         // Anywhere on the pill focuses the box, not just on the text area inside it.
-        let (rect, field) = ui.allocate_exact_size(vec2(width, sl.height.max(30.0)), Sense::click());
+        // Android: a 44 pt touch target, and the clear/recognize buttons too.
+        let box_h = if cfg!(target_os = "android") { sl.height.max(44.0) } else { sl.height.max(30.0) };
+        let (rect, field) = ui.allocate_exact_size(vec2(width, box_h), Sense::click());
         // Where the box is, for the drag areas drawn behind it next pass: a drag that starts
         // in it selects text, and never moves the window.
         super::titlebar::set_search_box(ui.ctx(), rect);
@@ -1366,7 +1455,13 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         let search_icon = if sl.accent_icon { app.accent_color() } else { theme::text_dim() };
         icon_at(ui, pos2(rect.left() + 22.0, rect.center().y), icon::SEARCH, 17.0, search_icon);
         let clearable = !app.search_text.is_empty();
-        let inner = Rect::from_min_max(pos2(rect.left() + 42.0, rect.top() + 4.0), pos2(rect.right() - if clearable { 78.0 } else { 46.0 }, rect.bottom() - 4.0));
+        let busy = app.recognize.busy();
+        // On a phone-width bar, recognize song folds away (unless it's running) and the
+        // hint is the short word so it isn't elided to "Se…".
+        let show_recog = !tight_bar || busy;
+        let inner_left = if tight_bar { 36.0 } else { 42.0 };
+        let inner_right = if clearable { if show_recog { 78.0 } else { 46.0 } } else if show_recog { 46.0 } else { 10.0 };
+        let inner = Rect::from_min_max(pos2(rect.left() + inner_left, rect.top() + 4.0), pos2(rect.right() - inner_right, rect.bottom() - 4.0));
         // Up and Down walk the suggestions (past either end back to what was typed). Taken
         // before the box sees them, where they'd move the caret. Only bare arrows (Shift
         // selects text), and only suggestions for what's typed now, not ones still being replaced.
@@ -1394,10 +1489,19 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         if app.search_focused && ui.input(|i| link::pasted(&i.events).is_some()) {
             app.search_text.clear();
         }
-        let hint = if app.show_podcasts { crate::tr!("nav-search-podcasts") } else { crate::tr!("nav-search-music") };
+        let hint = if tight_bar {
+            crate::tr!("settings-search")
+        } else if app.show_podcasts {
+            crate::tr!("nav-search-podcasts")
+        } else {
+            crate::tr!("nav-search-music")
+        };
         let edit = ui.put(
             inner,
             egui::TextEdit::singleline(&mut app.search_text)
+                // Stable id: the top row's other buttons step aside while searching, and
+                // an automatic id would otherwise change and drop the focus.
+                .id(egui::Id::unique("search-input"))
                 .hint_text(egui::RichText::new(hint).color(theme::text_faint()))
                 .font(theme::regular(15.0))
                 .frame(egui::Frame::NONE)
@@ -1413,21 +1517,24 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             app.suggest_due = Some(ui.input(|i| i.time));
         }
         // Recognize song, at the box's end: in the accent while it listens, and a click stops it.
-        let busy = app.recognize.busy();
-        let b = Rect::from_center_size(pos2(rect.right() - 25.0, rect.center().y), Vec2::splat(30.0));
-        let name = if busy { crate::tr!("recognize-cancel") } else { crate::tr!("recognize-overline") };
-        let resp = named(ui.interact(b, ui.scope_id().with("search-recognize"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-        if h > 0.0 {
-            ui.painter().circle_filled(b.center(), 15.0, theme::glass(0.10 * h));
-        }
-        let fg = if busy { app.accent_color() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
-        icon_at(ui, b.center(), icon::HEADPHONES, 16.0, fg);
-        if resp.clicked() {
-            super::recognize::toggle(app);
+        let hit = if cfg!(target_os = "android") { 44.0 } else { 30.0 };
+        if show_recog {
+            let b = Rect::from_center_size(pos2(rect.right() - 25.0, rect.center().y), Vec2::splat(hit));
+            let name = if busy { crate::tr!("recognize-cancel") } else { crate::tr!("recognize-overline") };
+            let resp = named(ui.interact(b, ui.scope_id().with("search-recognize"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+            if h > 0.0 {
+                ui.painter().circle_filled(b.center(), 15.0, theme::glass(0.10 * h));
+            }
+            let fg = if busy { app.accent_color() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+            icon_at(ui, b.center(), icon::HEADPHONES, 16.0, fg);
+            if resp.clicked() {
+                super::recognize::toggle(app);
+            }
         }
         if clearable {
-            let x = Rect::from_center_size(pos2(rect.right() - 57.0, rect.center().y), Vec2::splat(30.0));
+            let cx = rect.right() - if show_recog { 57.0 } else { 25.0 };
+            let x = Rect::from_center_size(pos2(cx, rect.center().y), Vec2::splat(hit));
             let resp = named(ui.interact(x, ui.scope_id().with("search-clear"), Sense::click()), crate::tr!("nav-clear-search")).on_hover_cursor(egui::CursorIcon::PointingHand);
             let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
             if h > 0.0 {
@@ -1474,7 +1581,8 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0));
             if !in_notch {
-                let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                let acc = if cfg!(target_os = "android") { 44.0 } else { 36.0 };
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(acc), Sense::click());
                 account_button(app, ui, r, resp, 18.0);
             }
             if app.loading {
@@ -1482,7 +1590,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
                 widgets::loader(ui);
             }
         });
-        back.rect
+        back.map_or(rect, |b| b.rect)
     }).inner
 }
 
@@ -2339,6 +2447,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         app.actions.push(Action::Seek(t));
     }
 
+    // A phone-width bar has no room for the desktop layout's transport, tail buttons
+    // and right-hand buttons beside the title: draw a compact bar instead.
+    if cfg!(target_os = "android") && full.width() < 520.0 {
+        compact_bar(app, ui, full, track.as_ref(), playing);
+        return;
+    }
     let [pad_x, pad_top] = chrome.bar_pad.unwrap_or([16.0, 6.0]);
     let row = Rect::from_min_max(pos2(full.left() + pad_x, full.top() + pad_top), pos2(full.right() - pad_x, full.bottom()));
     let cy = row.center().y;
@@ -2423,8 +2537,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         (tight, compact_vol, free)
     };
     let fold = if song_middle {
-        // As few folded as leave the volume's icon its room right of the song.
-        (0..6).find(|&fold| fits(place(plain_text, fold).3, fold).2 >= 36.0).unwrap_or(6)
+        // A phone-width window has no room for the buttons or the song's tail beside the
+        // title: fold them all so the title keeps a readable width instead of ten points.
+        if row.width() < 520.0 {
+            6
+        } else {
+            // As few folded as leave the volume's icon its room right of the song.
+            (0..6).find(|&fold| fits(place(plain_text, fold).3, fold).2 >= 36.0).unwrap_or(6)
+        }
     } else {
         song_left_fold(row.x_range(), left_x, speed_w, time_w, disliked, spread)
     };
@@ -2918,6 +3038,93 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
 }
 
 /// The playing song's menu in the player bar, with Now playing's sleep timer row too.
+
+/// The player bar on a phone-width window: cover, title and artist, then previous,
+/// play/pause and next. Everything else is a tap away in Now playing or Settings.
+fn compact_bar(app: &mut App, ui: &mut Ui, full: Rect, track: Option<&crate::model::Track>, playing: bool) {
+    let look = app.look();
+    let chrome = &look.chrome;
+    // Everything sits on the bar's own centre line: the cover, the two text lines, the
+    // transport and its play disc share one axis, with equal optical margins at both ends.
+    let cy = full.center().y;
+    let pad = 12.0;
+    let art_side = (full.height() - 20.0).clamp(36.0, 46.0);
+    let art = Rect::from_center_size(pos2(full.left() + pad + art_side / 2.0, cy), Vec2::splat(art_side));
+    // 44 pt previous/next targets and a 48 pt play target. The next button's glyph ends
+    // `pad` from the right edge, matching the cover's left margin; its hit box reaches
+    // the edge.
+    let has_track = track.is_some();
+    let next_c = has_track.then(|| pos2(full.right() - pad - 10.0, cy));
+    // Symmetric about the play disc: 22 dp glyph half + 4 dp gap + 24 dp disc half on
+    // each side, so previous and next sit equally far from the disc (and their 44 dp
+    // targets 4 dp from the 48 dp play target).
+    let play_c = next_c.map_or(pos2(full.center().x, cy), |n| pos2(n.x - 50.0, cy));
+    let prev_c = next_c.map(|n| pos2(n.x - 100.0, cy));
+    let title_x = art.right() + 12.0;
+    let title_w = prev_c.map_or(0.0, |p| (p.x - 22.0 - 8.0 - title_x).max(20.0));
+    if let Some(t) = track {
+        let px = (art.width() * ui.ctx().pixels_per_point()) as u32;
+        super::cover_fade::show(ui, "bar", t, |ui, t| widgets::paint_song_cover_shown(ui, art, t, theme::thumb_radius() + 1.0, px));
+        let ar = ui.interact(art, ui.scope_id().with("compact-art"), Sense::click());
+        let ar = named(ar, if app.np_open { crate::tr!("ui-close-now-playing") } else { crate::tr!("ui-open-now-playing") }).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if ar.clicked() {
+            app.actions.push(Action::OpenNowPlaying(!app.np_open));
+        }
+        let title_font = theme::weighted(chrome.bar_title_weight, chrome.bar_title_px.min(16.0));
+        let byline_font = theme::regular(chrome.bar_byline_px.min(13.0));
+        let byline_color = theme::with_alpha(theme::text_dim(), chrome.bar_byline_alpha);
+        let (tr, elided) = widgets::title_at_elided(ui, pos2(title_x, cy - 19.0), &t.title, t.explicit, title_font, theme::text(), title_w);
+        let tresp = ui.interact(tr, ui.scope_id().with("compact-title"), Sense::click());
+        let tresp = named(tresp, &widgets::song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let tresp = if elided { tresp.on_hover_text(&t.title) } else { tresp };
+        if tresp.clicked() {
+            app.actions.push(Action::OpenNowPlaying(true));
+        }
+        let _ = widgets::text_at_elided(ui, pos2(title_x, cy + 2.0), &t.artist_line(), byline_font, byline_color, title_w);
+    }
+    let btn = |ui: &mut Ui, c: Pos2, glyph: char, size: f32, name: &str, active: bool| -> egui::Response {
+        let r = Rect::from_center_size(c, Vec2::splat(44.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+        icon_button(&mut child, glyph, size, name, active)
+    };
+    if let Some(c) = prev_c
+        && btn(ui, c, icon::SKIP_BACK, 20.0, crate::tr!("ui-previous"), false).clicked()
+    {
+        app.prev();
+    }
+    let pr = Rect::from_center_size(play_c, Vec2::splat(48.0));
+    let presp = ui.interact(pr, ui.scope_id().with("compact-play"), Sense::click());
+    let presp = named(presp, if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let accent = app.accent_color();
+    let glyph = theme::on_fill(accent);
+    // A 40 pt disc: balanced against the 44 pt cover and the 20 pt transport glyphs.
+    ui.painter().circle_filled(play_c, 20.0, accent);
+    if app.buffering {
+        let a = ui.input(|i| i.time) as f32 * 6.0;
+        ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(
+            (0..20).map(|i| {
+                let t = a + i as f32 * 0.22;
+                play_c + vec2(t.cos(), t.sin()) * 7.5
+            })
+            .collect(),
+            egui::epaint::PathStroke::new(2.5, glyph),
+        )));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    } else if playing {
+        widgets::pause_bars(ui, play_c, 7.5, glyph);
+    } else {
+        widgets::play_triangle(ui, play_c, 8.0, glyph);
+    }
+    if presp.clicked() {
+        app.toggle();
+    }
+    if let Some(c) = next_c
+        && btn(ui, c, icon::SKIP_FORWARD, 20.0, crate::tr!("ui-next"), false).clicked()
+    {
+        app.next();
+    }
+}
+
 fn bar_song_menu(app: &mut App, ui: &mut Ui, t: &crate::model::Track, liked: bool, remove: Option<&widgets::PlaylistRemove>) {
     widgets::song_menu(ui, t, None, liked, remove, None, &mut app.actions);
     // Not in a jam: pausing would pause everyone in it.
