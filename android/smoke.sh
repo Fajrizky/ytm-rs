@@ -21,13 +21,24 @@ fi
 echo "==> Waiting for Android device..."
 adb wait-for-device
 adb shell 'while [[ "$(getprop sys.boot_completed)" != "1" ]]; do sleep 1; done'
+sleep 5
 
-# Wake screen, unlock keyguard, and switch to gesture navigation if supported.
+# Wake screen, unlock keyguard, suppress background ANR popups, and switch to gesture nav.
 adb shell input keyevent KEYCODE_WAKEUP || true
 adb shell wm dismiss-keyguard || true
 adb shell input keyevent 82 || true
 adb shell settings put system screen_off_timeout 600000 || true
+adb shell settings put secure anr_show_background 0 || true
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || true
+
+# Wait briefly for emulator DNS/network readiness so initial Home fetch succeeds.
+echo "==> Waiting for emulator network..."
+for _ in $(seq 1 15); do
+    if adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
 
 # Read display geometry for dynamic touch coordinates.
 SIZE_LINE="$(adb shell wm size | tr -d '\r' | tail -n 1)"
@@ -44,9 +55,25 @@ dp_to_px() {
     python3 -c "print(int(round($1 * $DPI / 160.0)))"
 }
 
+dismiss_system_popups() {
+    local focus
+    focus="$(adb shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | tr -d '\r' || true)"
+    if echo "$focus" | grep -qiE "Application Not Responding|Not Responding|SystemUI|AlertDialog|ResolverActivity"; then
+        echo "  dismissing system popup: $focus"
+        adb shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+        adb shell input keyevent KEYCODE_DPAD_DOWN || true
+        adb shell input keyevent KEYCODE_ENTER || true
+        adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
+        sleep 1
+        adb shell am start -n "$ACTIVITY" >/dev/null 2>&1 || true
+        sleep 2
+    fi
+}
+
 capture() {
     local name="$1"
     local path="$OUT/$name.png"
+    dismiss_system_popups
     adb exec-out screencap -p > "$path"
     local size
     size="$(wc -c < "$path" | tr -d ' ')"
@@ -62,6 +89,9 @@ adb logcat -c || true
 adb uninstall "$PKG" >/dev/null 2>&1 || true
 adb install -r -g "$APK"
 
+# Stop Pixel Launcher before launching Aeri so it doesn't stall and throw an ANR modal over us.
+adb shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+
 echo "==> Launching $ACTIVITY..."
 adb shell am start -W -n "$ACTIVITY"
 
@@ -72,7 +102,7 @@ capture "01-launch"
 sleep 10
 capture "02-home"
 
-# Read actual insets reported by src/android_insets.rs (env_logger writes to files/aeri.log).
+# Read actual insets reported by src/android_insets.rs.
 INSET_LINE="$(adb shell run-as "$PKG" cat files/aeri.log 2>/dev/null | tr -d '\r' | grep 'android insets: left' | tail -n 1 || true)"
 if [[ -z "$INSET_LINE" ]]; then
     INSET_LINE="$(adb logcat -d 2>/dev/null | tr -d '\r' | grep 'android insets: left' | tail -n 1 || true)"
@@ -97,6 +127,8 @@ MENU_X="$(dp_to_px 28)"
 SEARCH_X=$(( WIDTH * 65 / 100 ))
 
 if app_alive; then
+    dismiss_system_popups
+
     echo "==> Scrolling Home feed..."
     adb shell input swipe $(( WIDTH / 2 )) $(( HEIGHT * 70 / 100 )) $(( WIDTH / 2 )) $(( HEIGHT * 25 / 100 )) 350
     sleep 2
@@ -146,8 +178,12 @@ echo "==> Collecting logs and window diagnostics..."
     echo "density: $DENSITY_LINE"
     echo "insets_log: ${INSET_LINE:-none}"
     echo "pid: $(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || echo none)"
-    echo "--- top activity ---"
-    adb shell dumpsys activity top | head -n 40 || true
+    echo "--- current focus ---"
+    adb shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | tr -d '\r' || true
+    echo "--- app data files ---"
+    adb shell run-as "$PKG" ls -la files 2>&1 || true
+    echo "--- screenshot hashes ---"
+    sha256sum "$OUT"/*.png || true
 } > "$OUT/window-info.txt"
 
 adb shell run-as "$PKG" cat files/aeri.log > "$OUT/aeri.log" 2>&1 || true
@@ -162,6 +198,7 @@ tail -n 60 "$OUT/aeri.log" || true
 
 echo "==> Captured files:"
 ls -lh "$OUT/"
+sha256sum "$OUT"/*.png || true
 
 if ! app_alive; then
     echo "ERROR: $PKG is not running at end of smoke test (crash detected)." >&2

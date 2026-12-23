@@ -85,7 +85,7 @@ jobs:
           ram-size: 3072M
           heap-size: 512M
           disk-size: 4096M
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -dns-server 8.8.8.8,1.1.1.1
           disable-animations: true
           script: ANDROID_SMOKE_QUERY="${{ inputs.search_query || 'daft punk' }}" bash android/smoke.sh
 
