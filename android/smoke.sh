@@ -88,18 +88,33 @@ app_alive() {
 echo "==> Clearing logcat and installing $APK..."
 adb logcat -c || true
 adb uninstall "$PKG" >/dev/null 2>&1 || true
-adb install -r -g "$APK"
+adb install -r -g --no-incremental "$APK"
 
-# Stop Pixel Launcher before launching Aeri so it doesn't stall and throw an ANR modal over us.
-adb shell am force-stop com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
+launch_and_wait() {
+    echo "==> Launching $ACTIVITY..."
+    adb shell am start -W -n "$ACTIVITY" || true
+    for _ in $(seq 1 20); do
+        if adb logcat -d -s RustStdoutStderr 2>/dev/null | grep -q "gl:"; then
+            echo "  Aeri GL surface initialized"
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
 
-echo "==> Launching $ACTIVITY..."
-adb shell am start -W -n "$ACTIVITY"
+if ! launch_and_wait; then
+    echo "WARNING: GL surface did not initialize on first launch; retrying once..." >&2
+    adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+    adb logcat -c || true
+    sleep 2
+    launch_and_wait || true
+fi
 
-sleep 6
+sleep 4
 capture "01-launch"
 
-# Wait a bit longer for insets and initial anonymous Home feed + artwork to load.
+# Wait for insets and initial anonymous Home feed + artwork to load.
 sleep 10
 capture "02-home"
 
