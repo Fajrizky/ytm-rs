@@ -37,6 +37,10 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         let bar = &mut ui.spacing_mut().scroll;
         (bar.dormant_handle_opacity, bar.active_handle_opacity, bar.interact_handle_opacity) = (0.0, 0.0, 0.0);
     }
+    let phone = super::shell::phone_nav(ui.ctx());
+    if phone {
+        ui.spacing_mut().scroll.floating = true;
+    }
     // Each page (each album, each search) keeps its own scroll position.
     // A search's Show all too, so closing it goes back to where the results were.
     let mut area = egui::ScrollArea::vertical().id_salt(("page", &page, app.search_all_shown())).auto_shrink(false);
@@ -47,7 +51,8 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         area = area.vertical_scroll_offset(y);
     }
     let out = area.show(ui, |ui| {
-        ui.set_max_width((ui.available_width() - 20.0).max(0.0));
+        let right_gutter = if phone { 0.0 } else { 20.0 };
+        ui.set_max_width((ui.available_width() - right_gutter).max(0.0));
         ui.add_space(18.0 * (1.0 - t) + insets[0]);
         // Choosing a match for a transferred song follows onto every page but the
         // transfer's own, so hunting the right version never looks like it lost the pick.
@@ -270,18 +275,28 @@ fn card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<A
     release_card_row(ui, id, title, cards, acts, false, None);
 }
 
+fn shelf_card(ui: &Ui) -> f32 {
+    if super::shell::phone_nav(ui.ctx()) { 154.0 } else { CARD }
+}
+
+fn shelf_gap(ui: &Ui) -> f32 {
+    if super::shell::phone_nav(ui.ctx()) { 14.0 } else { 18.0 }
+}
+
 /// [`card_row`] with Show all at the end of its heading: whether it was clicked.
 fn card_row_show_all(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<Action>) -> bool {
     if cards.is_empty() {
         return false;
     }
+    let cw = shelf_card(ui);
+    let gap = shelf_gap(ui);
     let g = arrive::group(ui, id);
     let ((l, r), all) = arrive::item(ui, g, 0, 10.0, |ui| shelf_header_action(ui, title, None, None, Some(shelf_arrows(ui, id, false)), Some(crate::tr!("nav-show-all")), None));
     let nudge = r as i32 - l as i32;
-    h_scroll(ui, id, nudge, cards.len(), CARD, 18.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    h_scroll(ui, id, nudge, cards.len(), cw, gap, |ui| {
+        ui.spacing_mut().item_spacing.x = gap;
         for (i, c) in cards.iter().enumerate() {
-            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, cw, false, None, acts));
         }
     });
     all
@@ -293,13 +308,15 @@ fn release_card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &m
     if cards.is_empty() {
         return (false, false);
     }
+    let cw = shelf_card(ui);
+    let gap = shelf_gap(ui);
     let g = arrive::group(ui, id);
     let ((l, r), clicked) = arrive::item(ui, g, 0, 10.0, |ui| widgets::shelf_header_buttons(ui, title, None, None, Some(shelf_arrows(ui, id, more)), button.as_slice(), None));
     let nudge = r as i32 - l as i32;
-    let reached_end = h_scroll(ui, id, nudge, cards.len(), CARD, 18.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    let reached_end = h_scroll(ui, id, nudge, cards.len(), cw, gap, |ui| {
+        ui.spacing_mut().item_spacing.x = gap;
         for (i, c) in cards.iter().enumerate() {
-            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, cw, false, None, acts));
         }
     }).1;
     (reached_end, clicked.is_some())
@@ -666,7 +683,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     {
         ui.add_space(6.0);
         let g = arrive::group(ui, "home-chips");
-        ui.horizontal_wrapped(|ui| {
+        let draw_chips = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
             for (i, c) in h.chips.iter().enumerate() {
                 if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), c.selected)).clicked() {
@@ -674,7 +691,15 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     app.actions.push(Action::HomeChip(params));
                 }
             }
-        });
+        };
+        if super::shell::phone_nav(ui.ctx()) {
+            egui::ScrollArea::horizontal()
+                .id_salt("home-chips-strip")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| ui.horizontal(draw_chips));
+        } else {
+            ui.horizontal_wrapped(draw_chips);
+        }
     }
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
@@ -762,11 +787,19 @@ fn card_width(c: &Card, widescreen: bool) -> f32 {
     if widescreen && matches!(&c.target, Target::Song(t) if t.has_video()) { CARD_WIDE } else { CARD }
 }
 
-fn draw_card_row(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, g: Option<f64>, row: &[(usize, &Card, f32)]) {
-    ui.spacing_mut().item_spacing.x = 18.0;
+fn card_width_for(c: &Card, widescreen: bool, base: f32) -> f32 {
+    if widescreen && matches!(&c.target, Target::Song(t) if t.has_video()) {
+        (base * (CARD_WIDE / CARD)).round()
+    } else {
+        base
+    }
+}
+
+fn draw_card_row(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, g: Option<f64>, row: &[(usize, &Card, f32)], base: f32, gap: f32) {
+    ui.spacing_mut().item_spacing.x = gap;
     for &(i, c, w) in row {
         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
-        arrive::item(ui, g, 1 + i, 16.0, |ui| card_sized(ui, c, vec2(w, CARD), w > CARD, is_liked, None, acts));
+        arrive::item(ui, g, 1 + i, 16.0, |ui| card_sized(ui, c, vec2(w, base), w > base, is_liked, None, acts));
     }
 }
 
@@ -780,12 +813,14 @@ fn cards_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id:
 /// [`cards_shelf`] with `buttons` in its heading: which of them was clicked.
 #[allow(clippy::too_many_arguments)]
 fn cards_shelf_buttons(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, thumb: Option<&str>, cards: &[&Card], widescreen: bool, buttons: &[HeaderButton], hide: Option<&mut bool>) -> Option<usize> {
+    let base = shelf_card(ui);
+    let gap = shelf_gap(ui);
     let g = arrive::group(ui, id);
     let ((l, r), clicked) = arrive::item(ui, g, 0, 10.0, |ui| widgets::shelf_header_buttons(ui, title, strap, thumb, Some(shelf_arrows(ui, id, false)), buttons, hide));
     let nudge = r as i32 - l as i32;
-    let row: Vec<(usize, &Card, f32)> = cards.iter().enumerate().map(|(i, &c)| (i, c, card_width(c, widescreen))).collect();
+    let row: Vec<(usize, &Card, f32)> = cards.iter().enumerate().map(|(i, &c)| (i, c, card_width_for(c, widescreen, base))).collect();
     let widths: Vec<f32> = row.iter().map(|(_, _, w)| *w).collect();
-    h_scroll_widths(ui, id, nudge, &widths, 18.0, |ui| draw_card_row(ui, liked, acts, g, &row));
+    h_scroll_widths(ui, id, nudge, &widths, gap, |ui| draw_card_row(ui, liked, acts, g, &row, base, gap));
     clicked
 }
 
@@ -797,6 +832,8 @@ fn cards_shelf_buttons(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Acti
 /// page stop is a whole column.
 #[allow(clippy::too_many_arguments)]
 fn speed_dial_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, thumb: Option<&str>, cards: &[&Card], widescreen: bool, hide: Option<&mut bool>) {
+    let base = shelf_card(ui);
+    let gap = shelf_gap(ui);
     let g = arrive::group(ui, id);
     let ((l, r), history) = arrive::item(ui, g, 0, 10.0, |ui| {
         shelf_header_action(ui, title, strap, thumb, Some(shelf_arrows(ui, id, false)), Some(crate::tr!("nav-history")), hide)
@@ -806,16 +843,16 @@ fn speed_dial_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
     }
     let nudge = r as i32 - l as i32;
     if !speed_dial_wide(cards, widescreen) {
-        let rows = speed_dial_rows(cards.len(), widgets::shelf_visible(ui.available_width(), CARD, 18.0));
-        h_scroll(ui, id, nudge, cards.len().div_ceil(rows), CARD, 18.0, |ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
+        let rows = speed_dial_rows(cards.len(), widgets::shelf_visible(ui.available_width(), base, gap));
+        h_scroll(ui, id, nudge, cards.len().div_ceil(rows), base, gap, |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             for (col, stack) in cards.chunks(rows).enumerate() {
                 ui.vertical(|ui| {
-                    ui.set_width(CARD);
-                    ui.spacing_mut().item_spacing.y = 18.0;
+                    ui.set_width(base);
+                    ui.spacing_mut().item_spacing.y = gap;
                     for (row, c) in stack.iter().enumerate() {
                         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
-                        arrive::item(ui, g, 1 + col * rows + row, 16.0, |ui| card(ui, c, CARD, is_liked, None, acts));
+                        arrive::item(ui, g, 1 + col * rows + row, 16.0, |ui| card(ui, c, base, is_liked, None, acts));
                     }
                 });
             }
@@ -824,10 +861,10 @@ fn speed_dial_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
     }
     let columns = speed_dial_columns(cards, widescreen);
     let widths: Vec<f32> = columns.iter().map(|(w, _)| *w).collect();
-    if !speed_dial_two_rows(&widths, ui.available_width(), 18.0) {
-        let single: Vec<(usize, &Card, f32)> = cards.iter().enumerate().map(|(i, &c)| (i, c, card_width(c, widescreen))).collect();
+    if !speed_dial_two_rows(&widths, ui.available_width(), gap) {
+        let single: Vec<(usize, &Card, f32)> = cards.iter().enumerate().map(|(i, &c)| (i, c, card_width_for(c, widescreen, base))).collect();
         let widths: Vec<f32> = single.iter().map(|(_, _, w)| *w).collect();
-        h_scroll_widths(ui, id, nudge, &widths, 18.0, |ui| draw_card_row(ui, liked, acts, g, &single));
+        h_scroll_widths(ui, id, nudge, &widths, gap, |ui| draw_card_row(ui, liked, acts, g, &single, base, gap));
         return;
     }
     h_scroll_widths(ui, id, nudge, &widths, 18.0, |ui| {

@@ -3048,17 +3048,19 @@ pub fn shelf_visible(full: f32, item_width: f32, gap: f32) -> usize {
 pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: f32, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let step = item_width + gap;
     let full = ui.available_width();
+    let phone = super::shell::phone_nav(ui.ctx());
     let visible = shelf_visible(full, item_width, gap);
-    // Only whole cards or columns show: one cut off at the edge looks broken, not like a
-    // hint that there's more (the arrows say that).
-    let viewport = (visible as f32 * step - gap).min(full);
+    // Desktop shows whole cards and pages with arrows; phone shelves swipe edge-to-edge
+    // so the next card peeks in instead of leaving half the row blank.
+    let viewport = if phone { full } else { (visible as f32 * step - gap).min(full) };
     let starts = shelf_page_starts(count, visible);
     let stops: Vec<f32> = starts.iter().map(|&s| s as f32 * step).collect();
     let page_widths = vec![viewport; stops.len()];
     let xs: Vec<f32> = (0..count).map(|i| i as f32 * step).collect();
     let last_start = *starts.last().unwrap();
+    let natural = (count as f32 * step - gap).max(0.0);
     // Give the last page enough trailing room to land exactly on its first item.
-    let content_width = (last_start as f32 * step + viewport).max(count as f32 * step - gap);
+    let content_width = if phone { natural } else { (last_start as f32 * step + viewport).max(natural) };
     h_scroll_with(ui, id, nudge, full, content_width, &xs, &stops, &page_widths, count > visible, add)
 }
 
@@ -3071,6 +3073,18 @@ pub fn h_scroll_widths<R>(ui: &mut Ui, id: &str, nudge: i32, widths: &[f32], gap
         return h_scroll(ui, id, nudge, widths.len(), widths[0], gap, add);
     }
     let full = ui.available_width();
+    if super::shell::phone_nav(ui.ctx()) {
+        let mut xs = Vec::with_capacity(widths.len());
+        let mut x = 0.0;
+        for &w in widths {
+            xs.push(x);
+            x += w + gap;
+        }
+        let content_width = (x - gap).max(0.0);
+        let stops = vec![0.0];
+        let page_widths = vec![full];
+        return h_scroll_with(ui, id, nudge, full, content_width, &xs, &stops, &page_widths, content_width > full + 0.5, add);
+    }
     let layout = mixed_page_layout(widths, gap, full);
     h_scroll_with(ui, id, nudge, full, layout.content_width, &layout.xs, &layout.stops, &layout.page_widths, layout.stops.len() > 1, add)
 }

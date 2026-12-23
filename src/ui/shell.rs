@@ -292,7 +292,7 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
     background_clock(app, now);
     let look = app.look();
     let b = &look.background;
-    let painter = ui.painter().clone();
+    let painter = ui.painter().with_clip_rect(screen);
     // One colour, even where Windows' material would otherwise show through.
     if app.flat_bg {
         painter.rect_filled(screen, 0.0, base_color(app));
@@ -1159,8 +1159,15 @@ pub fn bottom_nav(app: &mut App, ui: &mut Ui) {
     let full = ui.max_rect();
     let accent = app.accent_color();
     // An opaque dark surface slightly deeper than the player bar, with a hairline on top.
-    ui.painter().rect_filled(full, 0.0, theme::over(theme::shade(0.24), theme::bg()));
-    ui.painter().hline(full.x_range(), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.10)));
+    // On Android, extend the fill behind the gesture bar while keeping tab hits above it.
+    let fill_rect = if cfg!(target_os = "android") {
+        full.with_max_y(ui.ctx().viewport_rect().bottom().max(full.bottom()))
+    } else {
+        full
+    };
+    let bg = ui.painter().with_clip_rect(fill_rect);
+    bg.rect_filled(fill_rect, 0.0, theme::over(theme::shade(0.24), theme::bg()));
+    bg.hline(full.x_range(), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.10)));
     let pages: [(char, &'static str, Page, bool); 4] = [
         (icon::HOUSE, crate::tr!("settings-home"), Page::Home, app.page == Page::Home),
         (icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(app.page, Page::Explore | Page::NewReleases | Page::Mood(_))),
@@ -1346,9 +1353,10 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         // On a phone-width window the brand, nav buttons and the search box can't all
         // fit: give the search box the room first.
         let tight_bar = phone_nav(ui.ctx());
-        // On a phone the search box takes the whole row while searching: the back and
-        // refresh buttons step aside until the query is cleared and unfocused.
-        let search_active = tight_bar && (app.search_focused || !app.search_text.trim().is_empty());
+        // On a phone the search box takes the whole row while typing: the menu, back and
+        // refresh buttons return as soon as the box loses focus (e.g. on search results).
+        let search_active = tight_bar && app.search_focused;
+        let right_pad = if tight_bar { 0.0 } else { 20.0 };
         let show_logo = !tight_bar && logo_in_bar(tb, is_rail(app), ui.available_width());
         let brand = |app: &mut App, ui: &mut Ui| {
             ui.add_space(6.0);
@@ -1387,7 +1395,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
 
         // Room for the account button, and the window buttons when they're over this row;
         // in a narrow window the box gives way rather than run under them.
-        let reserve = if in_notch { 0.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0);
+        let reserve = if in_notch { 0.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), right_pad);
         let narrowest = if tight_bar || super::titlebar::custom() { 120.0 } else { 240.0 };
         let sl = &app.look().app.search_look;
         let (lead, width) = search_box_layout(
@@ -1579,7 +1587,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0));
+            ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), right_pad));
             if !in_notch {
                 let acc = if cfg!(target_os = "android") { 44.0 } else { 36.0 };
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(acc), Sense::click());
@@ -3037,8 +3045,6 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     }
 }
 
-/// The playing song's menu in the player bar, with Now playing's sleep timer row too.
-
 /// The player bar on a phone-width window: cover, title and artist, then previous,
 /// play/pause and next. Everything else is a tap away in Now playing or Settings.
 fn compact_bar(app: &mut App, ui: &mut Ui, full: Rect, track: Option<&crate::model::Track>, playing: bool) {
@@ -3125,6 +3131,7 @@ fn compact_bar(app: &mut App, ui: &mut Ui, full: Rect, track: Option<&crate::mod
     }
 }
 
+/// The playing song's menu in the player bar, with Now playing's sleep timer row too.
 fn bar_song_menu(app: &mut App, ui: &mut Ui, t: &crate::model::Track, liked: bool, remove: Option<&widgets::PlaylistRemove>) {
     widgets::song_menu(ui, t, None, liked, remove, None, &mut app.actions);
     // Not in a jam: pausing would pause everyone in it.

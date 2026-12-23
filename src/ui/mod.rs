@@ -2812,14 +2812,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let full_viewport = ui.max_rect();
         // Android draws edge to edge: the root Ui covers the whole display. Lay the app out
         // in the safe content rect so nothing sits under the camera cutout or gesture bar.
         #[cfg(target_os = "android")]
         let mut safe_child = {
             let ctx = ui.ctx().clone();
             let content = ctx.content_rect();
-            let root = ui.max_rect();
-            if content.min != root.min || content.max != root.max {
+            if content.min != full_viewport.min || content.max != full_viewport.max {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).id_salt("android-safe"));
                 child.set_clip_rect(content.intersect(ui.clip_rect()));
                 Some(child)
@@ -2944,7 +2944,7 @@ impl eframe::App for App {
             return;
         }
         if layout != mini::Layout::Full {
-            shell::background(self, ui, screen, now);
+            shell::background(self, ui, full_viewport, now);
             if layout == mini::Layout::Mini {
                 mini::strip(self, ui, now);
                 titlebar::resize_sides(&ctx);
@@ -2962,7 +2962,7 @@ impl eframe::App for App {
             // Not drawn, but now playing's own backdrop runs on the same clock.
             shell::background_clock(self, now);
         } else {
-            shell::background(self, ui, screen, now);
+            shell::background(self, ui, full_viewport, now);
         }
         // Song menus everywhere (now playing's too) offer Hide or Unhide by it.
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("hidden-tracks"), Arc::clone(&self.hidden_tracks)));
@@ -3151,14 +3151,16 @@ impl eframe::App for App {
                 let bottom = (screen.bottom() - dock_h).max(screen.top() + 120.0);
                 let w = full_side.min((screen.width() - 56.0).max(200.0));
                 let drawer = egui::Rect::from_min_max(screen.min, egui::pos2(screen.min.x + w, bottom));
-                let scrim = egui::Rect::from_min_max(egui::pos2(drawer.right(), screen.top()), egui::pos2(screen.right(), bottom));
+                let drawer_bg = egui::Rect::from_min_max(full_viewport.min, egui::pos2(drawer.right(), full_viewport.bottom()));
+                let scrim = egui::Rect::from_min_max(egui::pos2(drawer.right(), full_viewport.top()), full_viewport.max);
                 // An opaque raised surface: the theme's panel tint over the page's solid colour.
                 let drawer_fill = theme::over(theme::panel(0.985), shell::base_color(self));
-                egui::Area::new(egui::Id::unique("nav-drawer")).order(egui::Order::Foreground).fixed_pos(drawer.min).constrain(false).show(&ctx, |ui| {
+                egui::Area::new(egui::Id::unique("nav-drawer")).order(egui::Order::Foreground).fixed_pos(full_viewport.min).constrain(false).show(&ctx, |ui| {
+                    let bg = ui.painter().with_clip_rect(full_viewport);
                     let scrim_resp = ui.interact(scrim, egui::Id::unique("nav-scrim"), egui::Sense::click());
-                    ui.painter().rect_filled(scrim, 0.0, Color32::from_black_alpha(150));
-                    ui.painter().rect_filled(drawer, 0.0, drawer_fill);
-                    ui.painter().vline(drawer.right(), drawer.y_range(), egui::Stroke::new(1.0, theme::glass(0.12)));
+                    bg.rect_filled(scrim, 0.0, Color32::from_black_alpha(150));
+                    bg.rect_filled(drawer_bg, 0.0, drawer_fill);
+                    bg.vline(drawer.right(), full_viewport.y_range(), egui::Stroke::new(1.0, theme::glass(0.12)));
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(drawer));
                     inner.set_clip_rect(drawer);
                     let margin = egui::Margin { left: 14, right: 14, top: titlebar::top_margin(16, 32.0), bottom: 16 };

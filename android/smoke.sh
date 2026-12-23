@@ -31,10 +31,11 @@ adb shell settings put system screen_off_timeout 600000 || true
 adb shell settings put secure anr_show_background 0 || true
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || true
 
-# Wait briefly for emulator DNS/network readiness so initial Home fetch succeeds.
-echo "==> Waiting for emulator network..."
-for _ in $(seq 1 15); do
-    if adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then
+# Wait for emulator DNS/network readiness so initial Home fetch succeeds instead of showing offline.
+echo "==> Waiting for emulator network and DNS..."
+for _ in $(seq 1 20); do
+    if adb shell ping -c 1 -W 2 music.youtube.com >/dev/null 2>&1; then
+        echo "  music.youtube.com reachable"
         break
     fi
     sleep 1
