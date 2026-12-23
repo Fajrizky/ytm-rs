@@ -1,0 +1,134 @@
+name: Android Smoke
+
+# Builds the Android debug APK (x86_64) and runs it on a headless Android emulator
+# to capture UI screenshots and runtime logs for debugging.
+on:
+  push:
+    branches: [android/port]
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: 'Android API level for the emulator'
+        required: false
+        default: '35'
+      profile:
+        description: 'AVD hardware profile'
+        required: false
+        default: 'pixel_6'
+      search_query:
+        description: 'Query typed into the search bar during the smoke run'
+        required: false
+        default: 'daft punk'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Build & screenshot smoke (x86_64 emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-x86_64
+
+      - name: Install native build tools and enable KVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm clang libclang-dev zip unzip
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo chmod 666 /dev/kvm
+          fi
+          ls -la /dev/kvm || true
+
+      - name: Ensure Android SDK platform, build-tools, and NDK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK"
+          ls -la "$SDK/platforms" "$SDK/build-tools" "$SDK/ndk" 2>/dev/null || true
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          PACKAGES=()
+          [[ -d "$SDK/platforms/android-35" ]] || PACKAGES+=("platforms;android-35")
+          [[ -d "$SDK/build-tools/35.0.0" ]] || PACKAGES+=("build-tools;35.0.0")
+          if [[ -z "${ANDROID_NDK_LATEST_HOME:-}" || ! -d "${ANDROID_NDK_LATEST_HOME:-}" ]] && [[ ! -d "$SDK/ndk/28.2.13676358" ]]; then
+            PACKAGES+=("ndk;28.2.13676358")
+          fi
+          if [[ ${#PACKAGES[@]} -gt 0 ]]; then
+            yes | "$SDKMGR" --licenses >/dev/null || true
+            "$SDKMGR" "${PACKAGES[@]}"
+          fi
+
+      - name: Build Android debug APK (x86_64)
+        run: bash android/build-apk.sh --abi x86_64
+
+      - name: Run emulator smoke test and capture screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level || '35' }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ inputs.profile || 'pixel_6' }}
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 4096M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: ANDROID_SMOKE_QUERY="${{ inputs.search_query || 'daft punk' }}" bash android/smoke.sh
+
+      - name: Write smoke summary
+        if: always()
+        run: |
+          {
+            echo "## Android Smoke Results"
+            echo ""
+            if [[ -d target/android/smoke ]]; then
+              echo "### Captured Files"
+              echo '```'
+              ls -lh target/android/smoke/
+              echo '```'
+            fi
+            if [[ -f target/android/smoke/window-info.txt ]]; then
+              echo "### Window Info"
+              echo '```'
+              cat target/android/smoke/window-info.txt
+              echo '```'
+            fi
+            if [[ -f target/android/smoke/aeri.log ]]; then
+              echo "### aeri.log (last 60 lines)"
+              echo '```'
+              tail -n 60 target/android/smoke/aeri.log
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-smoke-screenshots
+          path: target/android/smoke/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload debug APK
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-debug-apk-x86_64
+          path: target/android/aeri-debug.apk
+          if-no-files-found: warn
+          retention-days: 7
